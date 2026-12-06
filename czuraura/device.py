@@ -1,25 +1,63 @@
 # SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 """Finding the scanner and scanning with it."""
 
+import collections
 import dataclasses
+import errno
 import os
 import re
 import threading
 import time
 
-from .errors import DeviceNotFound, ScanIncomplete
-from .stills import Ring, find_still
+from .errors import DeviceGone, DeviceNotFound, ScanIncomplete, StreamLost
+from .stills import Ring, find_still, last_preview_span
 from .v4l2 import MjpegCapture, supports_mjpeg_capture
 from .xu import ExtensionUnit
 
 USB_VENDOR = "04fc"
 USB_PRODUCT = "1101"
 
+# errno values of a read/ioctl on a video node whose device was unplugged.
+_GONE_ERRNOS = (errno.ENODEV, errno.ENXIO, errno.EIO, errno.EPIPE, errno.EBADF)
+
 
 @dataclasses.dataclass(frozen=True)
 class Scan:
     page: bytes
     laser: bytes
+
+
+@dataclasses.dataclass(frozen=True)
+class Preview:
+    """One live-view frame (a complete JPEG).
+
+    timestamp is time.monotonic() (or the injected clock) when the buffer that
+    held the frame was received; sequence counts received buffers, so a consumer
+    can tell a new frame from one it already has.
+    """
+    data: bytes
+    timestamp: float
+    sequence: int
+
+
+@dataclasses.dataclass(frozen=True)
+class DeviceEntry:
+    """One matching video node, as returned by list_devices()."""
+    path: str        # /dev/videoN
+    usb_path: str    # sysfs bus path such as "1-3.2"; tells two equal scanners apart
+    vendor_id: str = USB_VENDOR
+    product_id: str = USB_PRODUCT
+
+
+@dataclasses.dataclass(frozen=True)
+class StreamHealth:
+    """Snapshot of the preview stream, see AuraPro.health()."""
+    ok: bool
+    reason: str | None       # None, "not_streaming", "error", "ended", "silent", "device_gone"
+    frames: int              # buffers received so far
+    last_frame_at: float | None
+    silence: float | None    # seconds since the last frame (or since start if none came yet)
+    device_present: bool | None  # None when the node path is unknown
 
 
 def _read(path):
@@ -30,26 +68,40 @@ def _read(path):
         return None
 
 
-def find_device(sysfs="/sys/class/video4linux", dev="/dev", supports_mjpeg=None):
-    """Return the /dev/videoN node (04fc:1101) that can capture MJPEG."""
+def list_devices(sysfs="/sys/class/video4linux", dev="/dev", supports_mjpeg=None):
+    """Every /dev/videoN node (04fc:1101) that can capture MJPEG, lowest number first.
+
+    Reads sysfs only (plus one QUERYCAP/ENUM_FMT per candidate node, which does
+    not stream or take the camera). Returns [] when nothing matches or sysfs is
+    missing; it never raises for "not found".
+    """
     supports_mjpeg = supports_mjpeg or supports_mjpeg_capture
     try:
         names = os.listdir(sysfs)
     except OSError:
-        raise DeviceNotFound() from None
+        return []
 
     def index(name):
         m = re.fullmatch(r"video(\d+)", name)
         return int(m.group(1)) if m else None
 
+    found = []
     for name in sorted((n for n in names if index(n) is not None), key=index):
         usb_dev = os.path.dirname(os.path.realpath(os.path.join(sysfs, name, "device")))
         if (_read(os.path.join(usb_dev, "idVendor")) == USB_VENDOR
                 and _read(os.path.join(usb_dev, "idProduct")) == USB_PRODUCT):
             path = os.path.join(dev, name)
             if supports_mjpeg(path):
-                return path
-    raise DeviceNotFound()
+                found.append(DeviceEntry(path, os.path.basename(usb_dev)))
+    return found
+
+
+def find_device(sysfs="/sys/class/video4linux", dev="/dev", supports_mjpeg=None):
+    """Return the first /dev/videoN node (04fc:1101) that can capture MJPEG."""
+    devices = list_devices(sysfs, dev, supports_mjpeg)
+    if not devices:
+        raise DeviceNotFound()
+    return devices[0].path
 
 
 class AuraPro:
@@ -59,12 +111,21 @@ class AuraPro:
     ring of recent buffers (needed for scan() and pending()). With stream=False
     only the extension unit is used (enough for status()).
 
+    With the stream running, latest_preview() returns the newest live-view frame
+    and health()/check_stream() tell whether the stream is still alive. The tap
+    keeps references to the last few buffers only; no frame is copied or
+    decoded until a preview is asked for, and the ring for stills is unaffected.
+
     xu, frame_source (an object with start(), stop(), frames(should_stop)) and
     ring can be injected for tests; then no device is opened.
     """
 
+    PREVIEW_BUFFERS = 4        # buffers kept for the preview tap
+    SILENCE_LIMIT_S = 2.0      # no buffer for this long = the stream is dead
+
     def __init__(self, path=None, *, stream=True, xu=None, frame_source=None,
-                 ring=None, clock=time.monotonic, sleep=time.sleep, poll=0.05):
+                 ring=None, clock=time.monotonic, sleep=time.sleep, poll=0.05,
+                 exists=os.path.exists):
         self.path = path
         self.stream = stream
         self.xu = xu
@@ -77,6 +138,15 @@ class AuraPro:
         self._stop = threading.Event()
         self._thread = None
         self._error = None
+        self._exists = exists
+        self._tap_lock = threading.Lock()
+        self._preview_lock = threading.Lock()
+        self._recent = collections.deque(maxlen=self.PREVIEW_BUFFERS)  # (seq, time, buffer)
+        self._spans = {}       # seq -> (start, end) or None, parse cache for _recent
+        self._seq = 0
+        self._last_frame_at = None
+        self._started_at = None
+        self._ended = False
 
     def __enter__(self):
         try:
@@ -88,6 +158,7 @@ class AuraPro:
                     self._source = MjpegCapture(self._fd)
             if self.stream and self._source is not None:
                 self._source.start()
+                self._started_at = self._clock()
                 self._thread = threading.Thread(target=self._pump, daemon=True)
                 self._thread.start()
         except BaseException:
@@ -113,12 +184,105 @@ class AuraPro:
         try:
             for buf in self._source.frames(self._stop.is_set):
                 self.ring.add(buf)
+                self._tap(buf)
+            if not self._stop.is_set():
+                self._ended = True  # the source stopped by itself; see health()
         except BaseException as exc:  # surfaced to the caller of scan()/pending()
             self._error = exc
 
     def _check_stream(self):
         if self._error is not None:
             raise self._error
+
+    # Preview tap and stream health.
+
+    def _tap(self, buf):
+        now = self._clock()
+        with self._tap_lock:
+            self._seq += 1
+            self._last_frame_at = now
+            self._recent.append((self._seq, now, buf))
+
+    def latest_preview(self):
+        """The newest complete live-view JPEG as bytes, or None if none has arrived."""
+        frame = self.latest_preview_frame()
+        return frame.data if frame is not None else None
+
+    def latest_preview_frame(self):
+        """The newest complete live-view frame as a Preview, or None.
+
+        Stills (JPEGs that start with an EXIF segment) are never returned. A
+        buffer may hold several merged frames; the last complete one wins, and
+        if the newest buffers hold only a still or a cut-off frame the one
+        before is used (its timestamp says how old it is).
+        """
+        with self._tap_lock:
+            recent = list(self._recent)
+        with self._preview_lock:
+            for seq, stamp, buf in reversed(recent):
+                if seq not in self._spans:
+                    self._spans[seq] = last_preview_span(buf)
+                span = self._spans[seq]
+                if span is not None:
+                    for old in [k for k in self._spans if k < recent[0][0]]:
+                        del self._spans[old]
+                    start, end = span
+                    data = buf if (start, end) == (0, len(buf)) else bytes(buf[start:end])
+                    return Preview(data, stamp, seq)
+        return None
+
+    @property
+    def last_frame_at(self):
+        """Clock time of the last buffer from the stream, or None before the first."""
+        return self._last_frame_at
+
+    def device_present(self):
+        """Whether the video node still exists. None when the node path is unknown."""
+        if not self.path:
+            return None
+        return bool(self._exists(self.path))
+
+    def health(self, max_silence=None):
+        """A snapshot of the preview stream; it never raises."""
+        limit = self.SILENCE_LIMIT_S if max_silence is None else max_silence
+        now = self._clock()
+        present = self.device_present()
+        since = self._last_frame_at if self._last_frame_at is not None else self._started_at
+        silence = None if since is None else max(0.0, now - since)
+        alive = self._thread is not None and self._thread.is_alive()
+        if self._thread is None and not self._ended and self._error is None:
+            reason = "not_streaming"
+        elif present is False:
+            reason = "device_gone"
+        elif self._error is not None:
+            reason = ("device_gone" if isinstance(self._error, OSError)
+                      and self._error.errno in _GONE_ERRNOS else "error")
+        elif self._ended or (self._thread is not None and not alive):
+            reason = "ended"
+        elif silence is not None and silence > limit:
+            reason = "silent"
+        else:
+            reason = None
+        return StreamHealth(reason is None, reason, self._seq, self._last_frame_at,
+                            silence, present)
+
+    def check_stream(self, max_silence=None):
+        """Raise StreamLost (DeviceGone when the scanner left the bus) if the
+        stream is dead, so an unplug is noticed within about max_silence seconds
+        (default SILENCE_LIMIT_S) without waiting for the next scan. A device
+        opened with stream=False has no stream and is never reported as dead."""
+        if self.stream is False:
+            return
+        h = self.health(max_silence)
+        if h.ok or h.reason == "not_streaming":
+            return
+        if h.reason == "device_gone":
+            raise DeviceGone() from self._error
+        if h.reason == "error":
+            raise StreamLost(f"the video stream failed: {self._error}", "error") from self._error
+        if h.reason == "ended":
+            raise StreamLost("the video stream ended", "ended")
+        raise StreamLost(f"no video frame for {h.silence:.1f} s", "silent")
 
     # Commands.
 

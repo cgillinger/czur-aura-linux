@@ -7,7 +7,7 @@ import re
 import sys
 import time
 
-from .device import AuraPro
+from .device import AuraPro, list_devices
 from .errors import CzurError, ScanIncomplete
 
 _NAME = re.compile(r"(?:page|laser)_(\d+)\.jpg")
@@ -108,6 +108,7 @@ def build_parser():
     p = argparse.ArgumentParser(prog="czuraura", description="CZUR Aura Pro scanner driver")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("status", help="show scanner state")
+    sub.add_parser("devices", help="list the scanners found (does not open the camera)")
     for name, help_ in (("scan", "capture one page + laser pair"),
                         ("pedal", "save queued scans, then save every pedal scan")):
         sp = sub.add_parser(name, help=help_)
@@ -117,11 +118,22 @@ def build_parser():
     return p
 
 
-def main(argv=None, *, opener=None, out=None, err=None):
+def run_devices(out, lister=list_devices):
+    devices = lister()
+    for d in devices:
+        print(f"{d.path}  usb {d.vendor_id}:{d.product_id}  bus {d.usb_path}", file=out)
+    if not devices:
+        print("no scanner found", file=out)
+    return 0 if devices else 1
+
+
+def main(argv=None, *, opener=None, out=None, err=None, lister=list_devices):
     out = out or sys.stdout
     err = err or sys.stderr
     opener = opener or (lambda stream: AuraPro(stream=stream))
     args = build_parser().parse_args(argv)
+    if args.command == "devices":
+        return run_devices(out, lister)
     try:
         # status only needs the extension unit, so it works while the camera is in use.
         with opener(args.command != "status") as dev:

@@ -27,9 +27,11 @@ or run from a checkout without installing:
 ## Commands
 
     czuraura status
+    czuraura devices
     czuraura scan  [--out DIR] [--exposure N]
     czuraura pedal [--out DIR] [--exposure N]
 
+- `devices`: list the scanners found (node and USB bus path); does not open the camera.
 - `status`: model, ready flag, pending-scan state and sizes.
 - `scan`: capture one pair, saved as `DIR/page_0001.jpg` and `DIR/laser_0001.jpg`. Numbering
   continues after the highest number already in `DIR`; existing files are never overwritten.
@@ -41,6 +43,35 @@ or run from a checkout without installing:
 A scan is acknowledged to the scanner only after both images were found (and written to
 disk). If one is missing the command fails with a message and the scanner sends the pair
 again.
+
+## Using it from Python (v0.2)
+
+    from czuraura import AuraPro, list_devices
+
+    for d in list_devices():            # every matching node, lowest number first
+        print(d.path, d.usb_path)       # "/dev/video4", "1-3.2": tells equal units apart
+
+    with AuraPro(list_devices()[0].path) as dev:
+        frame = dev.latest_preview_frame()   # Preview(data, timestamp, sequence) or None
+        dev.check_stream()                   # raises StreamLost / DeviceGone if the stream died
+        scan = dev.scan(before_ack=save)     # as before
+
+- **Preview tap.** `latest_preview()` returns the newest complete live-view JPEG (bytes), or
+  `None`; `latest_preview_frame()` adds a monotonic timestamp and a sequence number so a
+  consumer can skip frames it already has. The tap only keeps references to the last four
+  buffers and finds the frame (by walking the JPEG markers) when asked, so nothing is copied
+  or parsed per frame. It never returns a still (a JPEG with an EXIF segment), and the ring
+  that `scan()` and `pending()` use is untouched.
+- **`list_devices()`** returns every matching node as a `DeviceEntry(path, usb_path, ...)`, or
+  an empty list (it does not raise). `find_device()` still returns the first path.
+- **Stream health.** `last_frame_at` is the time of the last buffer. `health()` returns a
+  `StreamHealth` snapshot and never raises; `check_stream()` raises `StreamLost`
+  (`reason`: `error`, `ended`, `silent`) or `DeviceGone` (the video node vanished or the read
+  failed with ENODEV and similar) when the stream is dead, so an unplug is seen within about
+  two seconds (`AuraPro.SILENCE_LIMIT_S`, or `check_stream(max_silence=...)`) without waiting
+  for the next scan. Both are cheap enough to call every half second.
+
+Everything from v0.1 works unchanged.
 
 ## What it does not do
 

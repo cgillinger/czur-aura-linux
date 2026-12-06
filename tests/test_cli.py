@@ -172,5 +172,18 @@ class CommandTest(unittest.TestCase):
             self.assertIn("warning", err)
 
 
+class DevicesTest(unittest.TestCase):
+    def test_lists_and_exit_codes(self):
+        from czuraura.device import DeviceEntry
+        out = io.StringIO()
+        code = cli.main(["devices"], out=out, lister=lambda: [DeviceEntry("/dev/video4", "1-3.2")])
+        self.assertEqual(code, 0)
+        self.assertIn("/dev/video4", out.getvalue())
+        self.assertIn("1-3.2", out.getvalue())
+        out = io.StringIO()
+        self.assertEqual(cli.main(["devices"], out=out, lister=lambda: []), 1)
+        self.assertIn("no scanner found", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

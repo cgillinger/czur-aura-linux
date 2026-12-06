@@ -41,3 +41,23 @@ class ScanIncomplete(CzurError):
 
 class StreamError(CzurError):
     """The video stream could not be set up as requested."""
+
+
+class StreamLost(StreamError):
+    """The preview stream died or stopped delivering frames.
+
+    `reason` is one of "error" (the capture thread failed), "ended" (the frame
+    source stopped by itself) or "silent" (no frame for too long).
+    """
+
+    def __init__(self, message=None, reason="error"):
+        super().__init__(message or "the video stream was lost")
+        self.reason = reason
+
+
+class DeviceGone(StreamLost):
+    """The scanner disappeared from the bus (unplugged, or switched off)."""
+
+    def __init__(self, message=None):
+        super().__init__(message or "the scanner disappeared (unplugged or switched off)",
+                         reason="device_gone")

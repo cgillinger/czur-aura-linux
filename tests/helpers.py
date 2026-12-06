@@ -68,3 +68,25 @@ class FakeClock:
         self.t += dt
         if self.hook:
             self.hook()
+
+
+def real_jpeg(entropy=2000, exif=False, thumbnail=True, tail=b""):
+    """A structurally valid fake JPEG (the marker walk accepts it, no decoder needed).
+
+    With exif=True it starts with an APP1 segment (like a still); the segment
+    holds an embedded thumbnail with its own SOI/EOI unless thumbnail=False.
+    The entropy data contains stuffed FF 00 bytes and a restart marker.
+    """
+    def seg(marker, payload):
+        return b"\xff" + bytes([marker]) + (len(payload) + 2).to_bytes(2, "big") + payload
+
+    out = b"\xff\xd8"
+    if exif:
+        thumb = b"\xff\xd8\xff\xe0" + b"\x00\x04JF" + b"\xff\xd9" if thumbnail else b""
+        out += seg(0xE1, b"Exif\x00\x00" + thumb)
+    else:
+        out += seg(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+    out += seg(0xDB, b"\x00" + b"\x10" * 64)
+    out += seg(0xDA, b"\x01\x01\x00\x00\x3f\x00")
+    body = (b"\x12\xff\x00\x34" * (entropy // 4)) + b"\xff\xd0" + b"\x56\x78"
+    return out + body + b"\xff\xd9" + tail
