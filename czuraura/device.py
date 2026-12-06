@@ -9,7 +9,7 @@ import re
 import threading
 import time
 
-from .errors import DeviceGone, DeviceNotFound, ScanIncomplete, StreamLost
+from .errors import CzurError, DeviceGone, DeviceNotFound, ScanIncomplete, StreamLost
 from .models import MODELS, USB_VENDOR, model_for
 from .stills import Ring, find_still, last_preview_span
 from .uvcdesc import inspect_node, resolve_unit_full
@@ -171,6 +171,9 @@ class AuraPro:
                 self._fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
                 info = inspect_node(self.path, self._sysfs)
                 self.model = model_for(info.product) if info.vendor == USB_VENDOR else None
+                if self.model is not None and self.model.family != "xu":
+                    raise CzurError(f"{self.model.name}: this model has no working vendor commands; "
+                                    "use czuraura.streamstill.StreamStillScanner (no XU command is sent)")
                 self.unit, self.unit_source, declared = resolve_unit_full(info, self.model)
                 self.declared = declared
                 self.xu = self.xu_class(self._fd, unit=self.unit, declared=declared)

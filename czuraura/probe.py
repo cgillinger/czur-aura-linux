@@ -15,7 +15,7 @@ from . import __version__
 from .device import AuraPro, list_devices
 from .errors import CzurError, SelectorNotDeclared
 from .models import USB_VENDOR, model_for, still_size
-from .stills import find_still, iter_jpegs
+from .stills import find_still, iter_jpegs, jpeg_size  # noqa: F401 (jpeg_size: re-exported)
 from .uvcdesc import declared_selectors, inspect_node, resolve_unit, resolve_unit_full
 from .v4l2 import MjpegCapture
 from .xu import (ExtensionUnit, PAYLOAD_CAPTURE, PAYLOAD_CAPTURE_5, SEL_MODEL, SEL_PEDAL, SEL_READY,
@@ -90,29 +90,6 @@ class LoggingXU(ExtensionUnit):
             raise
         self.log.add("xu_set", selector=f"0x{selector:02x}", raw=bytes(data).hex(),
                      ms=round((self._clock() - t) * 1000, 1))
-
-
-def jpeg_size(data):
-    """(width, height) from the first SOF marker of a JPEG, or None."""
-    i = 2
-    while i + 9 < len(data):
-        if data[i] != 0xFF:
-            i += 1
-            continue
-        marker = data[i + 1]
-        if marker == 0xFF:
-            i += 1
-            continue
-        if marker in (0x01, 0xD8) or 0xD0 <= marker <= 0xD7:
-            i += 2
-            continue
-        length = int.from_bytes(data[i + 2:i + 4], "big")
-        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
-            return (int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big"))
-        if length < 2:
-            return None
-        i += 2 + length
-    return None
 
 
 def _wh(size):

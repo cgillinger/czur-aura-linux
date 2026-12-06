@@ -90,3 +90,14 @@ def real_jpeg(entropy=2000, exif=False, thumbnail=True, tail=b""):
     out += seg(0xDA, b"\x01\x01\x00\x00\x3f\x00")
     body = (b"\x12\xff\x00\x34" * (entropy // 4)) + b"\xff\xd0" + b"\x56\x78"
     return out + body + b"\xff\xd9" + tail
+
+
+def sof_jpeg(width, height, entropy=2000):
+    """A structurally valid fake JPEG with a real SOF0 header (so its dimensions can be parsed)."""
+    def seg(marker, payload):
+        return b"\xff" + bytes([marker]) + (len(payload) + 2).to_bytes(2, "big") + payload
+
+    sof = b"\x08" + height.to_bytes(2, "big") + width.to_bytes(2, "big") + b"\x01\x01\x11\x00"
+    out = b"\xff\xd8" + seg(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+    out += seg(0xDB, b"\x00" + b"\x10" * 64) + seg(0xC0, sof) + seg(0xDA, b"\x01\x01\x00\x00\x3f\x00")
+    return out + b"\x12\xff\x00\x34" * (entropy // 4) + b"\xff\xd0\x56\x78" + b"\xff\xd9"

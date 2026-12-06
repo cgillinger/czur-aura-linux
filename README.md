@@ -11,10 +11,40 @@ rule (the video node gets an ACL for the seated user). 64-bit Linux (x86_64, aar
 The protocol is documented in [docs/protocol.md](docs/protocol.md), the design in
 [docs/driver-design.md](docs/driver-design.md).
 
-Models (`czuraura/models.py`): `04fc:1101` Aura Pro (verified); `04fc:6333` CZUR laser family
-ET16-ET28, e.g. ET26 Pro (**experimental, unverified**: same command table assumed, the
-capture/ack sequence and timing have not been run on that hardware). The ET26 Pro has the same
-extension-unit GUID as unit 1, which is why the unit is looked up instead of assumed.
+Models (`czuraura/models.py`): `04fc:1101` Aura Pro (verified, "xu" family: vendor commands over the
+extension unit). `04fc:6333` CZUR laser family ET16-ET28, e.g. ET26 Pro ("stream-still" family,
+**experimental**: verified on one ET26 Pro only, see below).
+
+## ET26 Pro (04fc:6333): experimental, no vendor commands
+
+Measured on one ET26 Pro with the kernel `uvcvideo` driver: no vendor (XU) command works through
+the kernel there, so **none is ever sent** to this model (`AuraPro` refuses it). What does work:
+
+- A plain UVC MJPEG stream at 1536x1152 (about 15 fps) runs all the time.
+- Each press of the pedal inserts **one** frame of 7936x5952 (about 2 MB) into that stream.
+  `StreamStillScanner` finds it by the frame size in the JPEG header (SOF), after checking the
+  JPEG start and end markers; a cut-off or corrupt frame is never returned as a picture (a cut-off
+  large frame is reported as `bad_still`, so a lost press is not silent).
+- A software capture (`take_still()`) stops the preview, opens the largest MJPEG size, drops two
+  frames and returns the third, then restarts the preview. A pedal press during that time is lost.
+
+Not available: the laser picture, flattening (curvature data), exposure control, any
+acknowledgement from the scanner. Pedal presses less than about 4 s apart were all seen in the
+test; closer ones are untested.
+
+```python
+from czuraura import StreamStillScanner, list_stream_scanners
+
+node = list_stream_scanners()[0].path
+with StreamStillScanner(node) as sc:          # preview runs in a background thread
+    ev = sc.take_still()                      # StreamEvent(kind="still", data=<JPEG>, width, height, timestamp)
+    # or wait for the pedal: sc.peek_still(), then sc.drop_still() once saved
+    # sc.latest_preview() is the newest preview StreamEvent; sc.check() raises StreamLost / DeviceGone
+```
+
+`StreamStillScanner(node).events()` is the same without a thread: a blocking iterator of
+`StreamEvent`s (`kind` is `preview`, `still` or `bad_still`; each has `data`, `width`, `height`, a
+monotonic `timestamp` and a `sequence`); `preview()` yields only the preview JPEGs.
 
 ## Put the scanner in scanner mode first
 
@@ -50,6 +80,15 @@ or run from a checkout without installing:
 A scan is acknowledged to the scanner only after both images were found (and written to
 disk). If one is missing the command fails with a message and the scanner sends the pair
 again.
+
+## ET26 Pro och testkit (svenska)
+
+**ET26 Pro (USB `04fc:6333`) är experimentell.** Den är bara provad på en enda ET26 Pro. Där fungerar
+inga av tillverkarens USB-kommandon via Linux-kärnan, så drivrutinen skickar inga alls till den
+modellen. Fotografering sker i stället ur videoströmmen: en trampa-tryckning lägger en enda
+stor bild (7936x5952) i strömmen, och `StreamStillScanner` plockar ut den. Skärmknappen tar en
+bild genom att stänga av förhandsvisningen en kort stund. Lasern, utplattning av sidkrökningen
+och exponeringsreglage finns inte. Tryck på trampan medan en skärmbild tas går förlorat.
 
 ## Testkit för andra modeller (svenska)
 

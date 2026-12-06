@@ -2,6 +2,7 @@
 """Userspace driver for the CZUR Aura Pro book scanner (standard library only)."""
 
 from .device import AuraPro, DeviceEntry, Preview, Scan, StreamHealth, find_device, list_devices
+from .streamstill import StreamEvent, StreamStillScanner, list_stream_scanners
 from .errors import (CzurError, DeviceBusy, DeviceGone, DeviceNotFound, ScanIncomplete,
                      StreamError, StreamLost)
 
@@ -13,6 +14,9 @@ __all__ = [
     "Preview",
     "Scan",
     "StreamHealth",
+    "StreamEvent",
+    "StreamStillScanner",
+    "list_stream_scanners",
     "find_device",
     "list_devices",
     "CzurError",

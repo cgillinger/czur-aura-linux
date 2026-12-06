@@ -14,6 +14,8 @@ class Model:
     preview: tuple            # MJPEG preview size (width, height)
     still: tuple | None       # still size; None = the largest MJPEG frame the device lists
     fallback_unit: int | None  # extension unit id if the descriptor lookup fails; None = no guess
+    family: str = "xu"        # "xu": vendor commands (Aura Pro); "stream-still": plain UVC stream
+                              # where a pedal press inserts a large still (see streamstill.py)
 
     @property
     def label(self):
@@ -23,7 +25,7 @@ class Model:
 MODELS = {
     "1101": Model("1101", "CZUR Aura Pro", True, (1536, 1152), (4320, 3240), 3),
     "6333": Model("6333", "CZUR laser family (ET16-ET28), e.g. ET26 Pro", False,
-                  (1536, 1152), None, None),
+                  (1536, 1152), None, None, "stream-still"),
 }
 
 DEFAULT_PRODUCT = "1101"
@@ -32,6 +34,11 @@ DEFAULT_PRODUCT = "1101"
 def model_for(product_id):
     """The Model for a product id such as "1101", or None."""
     return MODELS.get((product_id or "").strip().lower())
+
+
+def stream_still_products():
+    """USB product ids of the models driven by streamstill.StreamStillScanner."""
+    return [pid for pid, m in MODELS.items() if m.family == "stream-still"]
 
 
 def still_size(model, mjpeg_frames):
