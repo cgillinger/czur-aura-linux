@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "czuraura"
+version = "0.1.0"
+description = "Userspace driver for the CZUR Aura Pro book scanner (UVC + vendor extension unit)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-2.0-or-later OR MIT"
+license-files = ["LICENSE", "LICENSE-MIT"]
+dependencies = []
+classifiers = [
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+]
+
+[project.scripts]
+czuraura = "czuraura.cli:main"
+
+[tool.setuptools]
+packages = ["czuraura"]
