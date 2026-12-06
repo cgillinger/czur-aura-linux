@@ -49,7 +49,7 @@ number and echo the operation byte.
 | 0x0a | GET (4) | `NN 00 00 00` | **State**: `00` idle; `02` a scan is pending (pedal or capture); `04`/`06` seen while several scans were queued (bit meaning not settled). |
 | 0x0b | GET (8) | two u32 LE | **Sizes** of the pending page and laser JPEG; zero while none. |
 | 0x0d | SET | `7a 20 a9 00 a7` | **Acknowledge** the pending pair. State returns to `00` (or the next queued scan). |
-| 0x0f | SET | `7a 30 b9 <u16 LE>` | **Exposure**, 0..4000 (the vendor slider; 2000 = middle). Higher = darker; affects page and laser image. |
+| 0x0f | SET | `7a 30 b9 <u16 LE>` | **Exposure**, 0..4000 (the vendor slider; 2000 = middle). Higher = darker; affects page and laser image. Takes about 3 s to settle: a capture right after the change still shows mostly the old brightness. |
 | 0x1b | GET (1) | `01` | Ready (read by the vendor app at start). |
 | 0x1d | SET then GET (30) | `7a 10` + zeros | Read firmware id string. |
 | 0x1f | GET (5) | ASCII | Model string (`ET14R`). |

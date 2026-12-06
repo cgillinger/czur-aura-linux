@@ -191,3 +191,19 @@ class FindDeviceTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExposureSettleTest(unittest.TestCase):
+    def test_set_exposure_waits_for_settle(self):
+        from czuraura.device import AuraPro
+        slept = []
+        dev = AuraPro.__new__(AuraPro)
+        class XU:
+            def __init__(self): self.v = None
+            def set_exposure(self, v): self.v = v
+        dev.xu = XU(); dev._sleep = slept.append
+        dev.set_exposure(4000)
+        self.assertEqual(dev.xu.v, 4000)
+        self.assertEqual(slept, [AuraPro.EXPOSURE_SETTLE_S])
+        dev.set_exposure(0, settle=0)
+        self.assertEqual(slept, [AuraPro.EXPOSURE_SETTLE_S])

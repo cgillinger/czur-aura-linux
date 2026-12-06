@@ -131,8 +131,15 @@ class AuraPro:
             "model": self.xu.model(),
         }
 
-    def set_exposure(self, value):
+    # Measured on one Aura Pro: a new exposure needs about 3 s before a capture shows it
+    # (an immediate capture still has most of the old brightness).
+    EXPOSURE_SETTLE_S = 3.0
+
+    def set_exposure(self, value, settle=EXPOSURE_SETTLE_S):
+        """Set the exposure (0..4000, higher = darker) and wait until it has taken effect."""
         self.xu.set_exposure(value)
+        if settle:
+            self._sleep(settle)
 
     def _wait_sizes(self, timeout):
         deadline = self._clock() + timeout
