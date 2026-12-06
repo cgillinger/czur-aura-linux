@@ -121,7 +121,9 @@ class AuraPro:
     """
 
     PREVIEW_BUFFERS = 4        # buffers kept for the preview tap
-    SILENCE_LIMIT_S = 2.0      # no buffer for this long = the stream is dead
+    # No buffer for this long = the stream is dead. Measured on an Aura Pro: the preview pauses
+    # up to ~2.2 s while a still pair is transferred, so the limit must be well above that.
+    SILENCE_LIMIT_S = 5.0
 
     def __init__(self, path=None, *, stream=True, xu=None, frame_source=None,
                  ring=None, clock=time.monotonic, sleep=time.sleep, poll=0.05,

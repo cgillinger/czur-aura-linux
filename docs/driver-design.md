@@ -95,7 +95,7 @@ changing how `scan()` and `pending()` work.
 - **Stream health.** `_pump` records the time of every buffer, an exception from the frame
   source, and a source that ends without being stopped. `health()` classifies: `device_gone`
   (the node path no longer exists, or the error was ENODEV/ENXIO/EIO/EPIPE/EBADF), `error`,
-  `ended`, `silent` (no buffer for `SILENCE_LIMIT_S`, 2 s by default; before the first buffer
+  `ended`, `silent` (no buffer for `SILENCE_LIMIT_S`, 5 s by default, because the preview pauses about 2.2 s while a still pair is sent; before the first buffer
   the count starts at stream start), or healthy. `check_stream()` raises `DeviceGone` or
   `StreamLost` for these. A device opened with `stream=False` is never reported dead. The
   internal check inside `scan()` is unchanged.

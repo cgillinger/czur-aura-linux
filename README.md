@@ -68,7 +68,7 @@ again.
   `StreamHealth` snapshot and never raises; `check_stream()` raises `StreamLost`
   (`reason`: `error`, `ended`, `silent`) or `DeviceGone` (the video node vanished or the read
   failed with ENODEV and similar) when the stream is dead, so an unplug is seen within about
-  two seconds (`AuraPro.SILENCE_LIMIT_S`, or `check_stream(max_silence=...)`) without waiting
+  five seconds (`AuraPro.SILENCE_LIMIT_S`, or `check_stream(max_silence=...)`) without waiting
   for the next scan. Both are cheap enough to call every half second.
 
 Everything from v0.1 works unchanged.
