@@ -13,11 +13,13 @@ import time
 
 from . import __version__
 from .device import AuraPro, list_devices
-from .errors import CzurError
+from .errors import CzurError, SelectorNotDeclared
 from .models import USB_VENDOR, model_for, still_size
-from .stills import find_still
-from .uvcdesc import inspect_node, resolve_unit
-from .xu import ExtensionUnit
+from .stills import find_still, iter_jpegs
+from .uvcdesc import declared_selectors, inspect_node, resolve_unit, resolve_unit_full
+from .v4l2 import MjpegCapture
+from .xu import (ExtensionUnit, PAYLOAD_CAPTURE, PAYLOAD_CAPTURE_5, SEL_MODEL, SEL_PEDAL, SEL_READY,
+                 SEL_SIZES, SEL_STATE)
 
 REDACTED = "<redacted>"
 
@@ -52,11 +54,11 @@ class StepLog:
 class LoggingXU(ExtensionUnit):
     """ExtensionUnit that logs every register access with its timing and raw bytes."""
 
-    def __init__(self, fd, ioctl=None, unit=None, log=None, clock=time.monotonic):
+    def __init__(self, fd, ioctl=None, unit=None, declared=None, log=None, clock=time.monotonic):
         kwargs = {} if ioctl is None else {"ioctl": ioctl}
         if unit is not None:
             kwargs["unit"] = unit
-        super().__init__(fd, **kwargs)
+        super().__init__(fd, declared=declared, **kwargs)
         self.log = log
         self._clock = clock
 
@@ -64,6 +66,9 @@ class LoggingXU(ExtensionUnit):
         t = self._clock()
         try:
             data = super().get(selector, n)
+        except SelectorNotDeclared as exc:
+            self.log.add("xu_get", selector=f"0x{selector:02x}", skipped=str(exc))
+            raise
         except BaseException as exc:
             self.log.add("xu_get", selector=f"0x{selector:02x}", error=str(exc),
                          ms=round((self._clock() - t) * 1000, 1))
@@ -76,6 +81,9 @@ class LoggingXU(ExtensionUnit):
         t = self._clock()
         try:
             super().set(selector, data)
+        except SelectorNotDeclared as exc:
+            self.log.add("xu_set", selector=f"0x{selector:02x}", raw=bytes(data).hex(), skipped=str(exc))
+            raise
         except BaseException as exc:
             self.log.add("xu_set", selector=f"0x{selector:02x}", raw=bytes(data).hex(),
                          error=str(exc), ms=round((self._clock() - t) * 1000, 1))
@@ -130,18 +138,28 @@ def format_report(info):
     src = {"guid": "hittad via GUID", "fallback": "reservvärde, GUID hittades inte"}.get(
         info.get("unit_source"), "okänd källa")
     lines.append(f"Extension unit:   {unit if unit is not None else 'ej funnen'} ({src})")
+    decl = info.get("declared")
+    if decl is not None:
+        lines.append("Deklarerade selektorer: " + (", ".join(f"0x{x:02x}" for x in sorted(decl)) or "inga"))
+    na = "ej läsbar"
     if info.get("state") is not None:
         lines.append(f"Tillståndsregister: 0x{info['state']:02x}"
                      f" ({'vilar' if info['state'] == 0 else 'skanning väntar'})")
-        lines.append(f"Redo-flagga:      {'ja' if info.get('ready') else 'nej'}")
-        lines.append(f"Skanningsstorlekar (byte): {info['sizes'][0]} / {info['sizes'][1]}")
-        lines.append(f"Modellsträng:     {info.get('model_string') or 'okänd'}")
     else:
-        lines.append("Tillståndsregister: kunde inte läsas"
-                     + (f" ({info['error']})" if info.get("error") else ""))
+        lines.append(f"Tillståndsregister: {na}")
+    ready = info.get("ready")
+    lines.append(f"Redo-flagga:      {na if ready is None else ('ja' if ready else 'nej')}")
+    sizes = info.get("sizes")
+    lines.append("Skanningsstorlekar (byte): " + (f"{sizes[0]} / {sizes[1]}" if sizes else na))
+    lines.append(f"Modellsträng:     {info.get('model_string') or na}")
+    if info.get("error"):
+        lines.append(f"Fel:              {info['error']}")
     frames = info.get("frames") or []
     lines.append("MJPEG-bildstorlekar: " + (", ".join(_wh(f) for f in frames) if frames else "okända"))
     lines.append(f"Stillbild (förväntad): {_wh(info.get('still'))}")
+    exps = info.get("experiments")
+    if exps is not None:
+        lines.append("Sammanfattning:   " + summarize_experiments(exps))
     cap = info.get("capture")
     if cap is not None:
         if cap.get("ok"):
@@ -153,6 +171,39 @@ def format_report(info):
     if info.get("log_path"):
         lines.append(f"Logg:             {info['log_path']}")
     return "\n".join(lines)
+
+
+def _hex4(raw):
+    if not raw:
+        return "ej läsbar"
+    return " ".join([raw[:2].hex()] + [f"{b:02x}" for b in raw[2:]])
+
+
+def summarize_experiments(exps):
+    """One Swedish line: "A: ... / B: ... / C: ..." from the experiment results. Pure."""
+    parts = []
+    a = exps.get("A")
+    if a is None or a.get("skipped"):
+        parts.append("A: hoppad över")
+    elif a.get("ok"):
+        parts.append(f"A: bild {_wh(a.get('pixels'))} sparad")
+    else:
+        parts.append(f"A: misslyckades ({a.get('error', 'ingen bild')})")
+    b = exps.get("B")
+    if b is None or b.get("skipped"):
+        parts.append("B: hoppad över")
+    elif b.get("error") and not b.get("saved"):
+        parts.append(f"B: misslyckades ({b['error']})")
+    elif b.get("saved"):
+        parts.append("B: stillbild kom " + ", ".join(_wh(x) for x in b["saved"]))
+    else:
+        parts.append("B: ingen stillbild kom")
+    c = exps.get("C") or {}
+    if c.get("skipped") or (c.get("before") is None and c.get("after") is None):
+        parts.append("C: " + (c.get("skipped") or "ej läsbar"))
+    else:
+        parts.append(f"C: före {_hex4(c.get('before'))}, efter {_hex4(c.get('after'))}")
+    return " / ".join(parts)
 
 
 def _other_usb(sysbus="/sys/bus/usb/devices"):
@@ -246,11 +297,166 @@ def capture_one(dev, log, out_dir, timeout=20.0, clock=time.monotonic, sleep=tim
     return result
 
 
+class Session:
+    """The video node opened for one experiment: xu + (optionally) a running MJPEG stream.
+
+    Each experiment opens its own session so one failure cannot affect the next."""
+
+    def __init__(self, path, size, log, sysfs, stream=True):
+        self.path, self.size, self.log, self.sysfs, self.stream = path, size, log, sysfs, stream
+        self.fd = self.source = self.xu = None
+
+    def __enter__(self):
+        info = inspect_node(self.path, self.sysfs)
+        model = model_for(info.product) if info.vendor == USB_VENDOR else None
+        unit, _, declared = resolve_unit_full(info, model)
+        self.fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            self.xu = LoggingXU(self.fd, unit=unit, declared=declared, log=self.log)
+            if self.stream:
+                self.source = MjpegCapture(self.fd, *self.size)
+                self.source.start()
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        if self.source is not None:
+            self.source.stop()
+            self.source = None
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def frames(self, seconds, stop_when=None, clock=time.monotonic):
+        """Yield (t, bytes, (w, h) or None, complete) for every JPEG for `seconds`."""
+        t0 = clock()
+        done = lambda: clock() - t0 >= seconds or (stop_when is not None and stop_when())
+        for buf in self.source.frames(done):
+            t = clock() - t0
+            spans = list(iter_jpegs(buf))
+            if spans:
+                for start, end, _ in spans:
+                    chunk = buf[start:end]
+                    yield t, bytes(chunk), jpeg_size(chunk), True
+            else:
+                yield t, bytes(buf), jpeg_size(buf), False
+
+
+def run_experiment(name, fn, log, clock=time.monotonic):
+    """Run one experiment; whatever it raises is logged and returned as a failure."""
+    t0 = clock()
+    log.add("experiment_start", name=name)
+    try:
+        result = fn()
+    except SelectorNotDeclared as exc:
+        result = {"ok": False, "skipped": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - one experiment must never stop the next
+        result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    log.add("experiment_end", name=name, seconds=round(clock() - t0, 3),
+            result={k: v for k, v in result.items() if k != "raw"})
+    return result
+
+
+def _read_pedal(path, log, sysfs):
+    """Selector 0x11, GET only. Returns the raw bytes, or None."""
+    try:
+        with Session(path, None, log, sysfs, stream=False) as s:
+            return s.xu.get(SEL_PEDAL, 4)
+    except (CzurError, OSError):
+        return None
+
+
+def experiment_a(path, size, out_dir, log, sysfs, seconds=20.0):
+    """Plain UVC still: biggest MJPEG size, drop 2 frames, save the 3rd. No vendor commands."""
+    with Session(path, size, log, sysfs) as s:
+        n = 0
+        for t, data, wh, complete in s.frames(seconds, stop_when=lambda: n >= 3):
+            n += 1
+            log.add("a_frame", n=n, t=round(t, 3), bytes=len(data), pixels=wh, complete=complete)
+            if n == 3:
+                os.makedirs(out_dir, exist_ok=True)
+                with open(os.path.join(out_dir, "probe_full.jpg"), "wb") as f:
+                    f.write(data)
+                return {"ok": True, "pixels": wh, "bytes": len(data), "file": "probe_full.jpg"}
+    return {"ok": False, "error": f"only {n} frame(s) arrived", "frames": n}
+
+
+def experiment_b(path, preview, out_dir, log, sysfs, seconds=12.0, max_saved=3):
+    """Vendor capture on the preview stream; save frames whose size differs from the preview."""
+    with Session(path, preview, log, sysfs) as s:
+        for payload in (PAYLOAD_CAPTURE_5, PAYLOAD_CAPTURE):
+            try:
+                s.xu.set(SEL_STATE, payload)
+                break
+            except SelectorNotDeclared:
+                raise
+            except (OSError, CzurError) as exc:
+                log.add("b_capture_payload_failed", raw=payload.hex(), error=str(exc))
+        else:
+            return {"ok": False, "error": "the capture command was refused"}
+        seen, saved, other = 0, [], []
+        for t, data, wh, complete in s.frames(seconds):
+            seen += 1
+            if wh != tuple(preview):
+                other.append([round(t, 3), len(data), wh, complete])
+                if len(saved) < max_saved:
+                    name = f"probe_still_{len(saved) + 1}.jpg"
+                    os.makedirs(out_dir, exist_ok=True)
+                    with open(os.path.join(out_dir, name), "wb") as f:
+                        f.write(data)
+                    saved.append(wh)
+        log.add("b_frames", total=seen, differing=other)
+        for sel, n in ((SEL_STATE, 4), (SEL_SIZES, 8)):
+            try:
+                s.xu.get(sel, n)
+            except (CzurError, OSError):
+                pass
+        return {"ok": bool(saved), "frames": seen, "saved": saved}
+
+
+def run_experiments(path, frames, still, out_dir, log, sysfs, declared):
+    preview = (1536, 1152)
+    res = {}
+    c_before = _read_pedal(path, log, sysfs)
+    biggest = max(frames, key=lambda wh: wh[0] * wh[1]) if frames else None
+    if biggest is None:
+        res["A"] = {"ok": False, "error": "no MJPEG frame size listed"}
+    else:
+        res["A"] = run_experiment("A", lambda: experiment_a(path, biggest, out_dir, log, sysfs), log)
+    if declared is not None and SEL_STATE not in declared:
+        res["B"] = {"ok": False, "skipped": "skipped: selector not declared"}
+    else:
+        res["B"] = run_experiment("B", lambda: experiment_b(path, preview, out_dir, log, sysfs), log)
+    c_after = _read_pedal(path, log, sysfs)
+    res["C"] = {"before": c_before, "after": c_after}
+    if c_before is None and c_after is None and declared is not None and SEL_PEDAL not in declared:
+        res["C"]["skipped"] = "skipped: selector not declared"
+    log.add("pedal_state", before=c_before.hex() if c_before else None,
+            after=c_after.hex() if c_after else None)
+    return res
+
+
+def _read_optional(log, name, fn):
+    """Optional read: any failure is logged and gives None, never aborts the probe."""
+    try:
+        return fn()
+    except SelectorNotDeclared:
+        return None
+    except (CzurError, OSError, ValueError) as exc:
+        log.add("optional_read_failed", what=name, error=str(exc))
+        return None
+
+
 def run_probe(out, out_dir=None, log_dir=None, *, lister=list_devices, sysfs="/sys/class/video4linux",
-              opener=None, clock=time.monotonic):
+              opener=None, clock=time.monotonic, experiments=None):
     """Run the probe. Returns the exit code (0 = everything asked for worked).
 
     `opener(path, stream, xu_class)` returns a context manager like AuraPro (tests inject it).
+    With out_dir, a model whose unit lacks selector 0x0b or 0x0d (the ET26 Pro) runs the
+    experiments A/B/C; `experiments=True` forces them on any model, False forces the old
+    capture/ack sequence.
     """
     opener = opener or (lambda path, stream, xu_class: AuraPro(path, stream=stream,
                                                                xu_class=xu_class, sysfs=sysfs))
@@ -271,21 +477,28 @@ def run_probe(out, out_dir=None, log_dir=None, *, lister=list_devices, sysfs="/s
     info["frames"] = list(frames)
     info["still"] = still_size(model, frames) if model else None
     log.add("descriptors", readable=nodeinfo.descriptors is not None, interface=nodeinfo.interface,
-            units=[{"interface": u.interface, "unit": u.unit_id, "guid": str(u.guid)}
+            units=[{"interface": u.interface, "unit": u.unit_id, "guid": str(u.guid),
+                    "bmControls": u.controls.hex(),
+                    "declared": declared_selectors(u.controls)}
                    for u in (nodeinfo.descriptors.units if nodeinfo.descriptors else ())],
             mjpeg_frames=[list(f) for f in frames])
     code = 0
+    declared = None
     try:
-        stream = out_dir is not None
-        with opener(entry.path, stream, lambda fd, unit=None: LoggingXU(fd, unit=unit, log=log)) as dev:
+        _, _, declared = resolve_unit_full(nodeinfo, model)
+    except CzurError:
+        pass
+    info["declared"] = declared
+    try:
+        with opener(entry.path, False, lambda fd, unit=None, declared=None: LoggingXU(
+                fd, unit=unit, declared=declared, log=log)) as dev:
             info["unit"], info["unit_source"] = dev.unit, dev.unit_source
             log.add("unit", unit=dev.unit, source=dev.unit_source)
-            st = dev.status()
-            info.update(state=st["state"], ready=st["ready"], sizes=st["sizes"],
-                        model_string=st["model"])
-            if out_dir is not None:
-                info["capture"] = capture_one(dev, log, out_dir, clock=clock)
-                code = 0 if info["capture"]["ok"] else 1
+            xu = dev.xu
+            info["ready"] = _read_optional(log, "ready", xu.ready)
+            info["state"] = _read_optional(log, "state", xu.state)
+            info["sizes"] = _read_optional(log, "sizes", xu.sizes)
+            info["model_string"] = _read_optional(log, "model_string", xu.model)
     except (CzurError, OSError) as exc:
         log.add("error", error=str(exc))
         info["error"] = str(exc)
@@ -295,6 +508,25 @@ def run_probe(out, out_dir=None, log_dir=None, *, lister=list_devices, sysfs="/s
             except CzurError:
                 info["unit"], info["unit_source"] = None, None
         code = 1
+    if out_dir is not None and "unit" in info and info["unit"] is not None:
+        use_exp = experiments
+        if use_exp is None:
+            use_exp = declared is not None and not {SEL_SIZES, 0x0D} <= declared
+        if use_exp:
+            info["experiments"] = run_experiments(entry.path, frames, info["still"], out_dir,
+                                                  log, sysfs, declared)
+            exps = info["experiments"]
+            code = 0 if (exps["A"].get("ok") or exps["B"].get("ok")) else 1
+        else:
+            try:
+                with opener(entry.path, True, lambda fd, unit=None, declared=None: LoggingXU(
+                        fd, unit=unit, declared=declared, log=log)) as dev:
+                    info["capture"] = capture_one(dev, log, out_dir, clock=clock)
+                    code = 0 if info["capture"]["ok"] else 1
+            except (CzurError, OSError) as exc:
+                log.add("error", error=str(exc))
+                info["capture"] = {"ok": False, "error": str(exc), "files": []}
+                code = 1
     if log_dir:
         os.makedirs(log_dir, exist_ok=True)
         name = time.strftime("czuraura-probe-%Y%m%d-%H%M%S.json")

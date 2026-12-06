@@ -9,13 +9,14 @@ import uuid
 
 from czuraura import cli, models, probe, uvcdesc
 from czuraura.device import DeviceEntry, list_devices
+from czuraura.errors import SelectorNotDeclared
 from czuraura.xu import ExtensionUnit
 
 OTHER_GUID = uuid.UUID("46394292-0cd0-4ae3-8783-3133f9eaaa3b")
 
 
-def xu_desc(unit, guid):
-    body = bytes([0x24, 6, unit]) + guid.bytes_le + bytes([2, 1, 1, 4]) + bytes(4) + bytes([0])
+def xu_desc(unit, guid, controls=bytes(4)):
+    body = bytes([0x24, 6, unit]) + guid.bytes_le + bytes([8, 1, 1, len(controls)]) + controls + bytes([0])
     return bytes([len(body) + 1]) + body
 
 
@@ -228,8 +229,20 @@ class FakeDev:
     def __exit__(self, *a):
         pass
 
-    def status(self):
-        return {"device": "/dev/video4", "ready": True, "state": 0, "sizes": (0, 0), "model": "ET26"}
+    class _XU:
+        def ready(self):
+            raise SelectorNotDeclared(0x1B)
+
+        def state(self):
+            return 0
+
+        def sizes(self):
+            raise OSError(2, "No such file or directory")
+
+        def model(self):
+            return "R1800"
+
+    xu = _XU()
 
 
 class RunProbeTest(unittest.TestCase):
@@ -242,6 +255,8 @@ class RunProbeTest(unittest.TestCase):
             code = probe.run_probe(out, None, logdir, lister=lister, sysfs=sysfs, opener=FakeDev)
             self.assertEqual(code, 0)
             self.assertIn("7936x5952", out.getvalue())
+            self.assertIn("R1800", out.getvalue())          # optional reads that fail do not abort
+            self.assertIn("Redo-flagga:      ej läsbar", out.getvalue())
             self.assertNotIn("SECRET123", out.getvalue())
             (name,) = os.listdir(logdir)
             with open(os.path.join(logdir, name)) as f:
@@ -260,6 +275,88 @@ class RunProbeTest(unittest.TestCase):
         self.assertEqual((args.command, args.capture), ("probe", "/tmp/x"))
         out = io.StringIO()
         self.assertEqual(cli.main(["probe"], out=out, lister=lambda: []), 1)
+
+
+ET26_CONTROLS = bytes.fromhex("04e2df71")
+ET26_DECLARED = [0x03, 0x0A, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x17, 0x18, 0x19,
+                 0x1D, 0x1E, 0x1F]
+
+
+class DeclaredSelectorsTest(unittest.TestCase):
+    def test_et26_bmcontrols(self):
+        got = uvcdesc.declared_selectors(ET26_CONTROLS)
+        self.assertEqual(got, ET26_DECLARED)
+        self.assertNotIn(0x0B, got)
+        self.assertNotIn(0x0D, got)
+        self.assertNotIn(0x1B, got)
+
+    def test_parsed_from_descriptor(self):
+        parsed = uvcdesc.parse_descriptors(build_blob([(1, uvcdesc.XU_GUID)]))
+        self.assertEqual(parsed.units[0].controls, bytes(4))
+
+    def test_blob_controls_roundtrip(self):
+        blob = build_blob([(1, uvcdesc.XU_GUID)]).replace(
+            xu_desc(1, uvcdesc.XU_GUID), xu_desc(1, uvcdesc.XU_GUID, ET26_CONTROLS))
+        u = uvcdesc.parse_descriptors(blob).units[0]
+        self.assertEqual(uvcdesc.declared_selectors(u.controls), ET26_DECLARED)
+
+    def test_aura_all_declared(self):
+        self.assertEqual(uvcdesc.declared_selectors(b"\xff\xff\xff\xff"), list(range(1, 33)))
+
+    def test_undeclared_selector_never_sent(self):
+        sent = []
+        unit = ExtensionUnit(5, ioctl=lambda *a: sent.append(a), unit=1, declared=ET26_DECLARED)
+        for call in (lambda: unit.get(0x0B, 8), lambda: unit.get(0x1B, 1),
+                     lambda: unit.set(0x0D, bytes.fromhex("7a20a900a7"))):
+            with self.assertRaises(SelectorNotDeclared):
+                call()
+        self.assertEqual(sent, [])
+
+    def test_declared_selector_goes_through_and_none_means_unfiltered(self):
+        sent = []
+        ExtensionUnit(5, ioctl=lambda *a: sent.append(a), unit=1, declared=ET26_DECLARED).get(0x1F, 5)
+        self.assertEqual(len(sent), 2)   # GET_LEN + GET_CUR
+        sent.clear()
+        ExtensionUnit(5, ioctl=lambda *a: sent.append(a)).get(0x0B, 8)
+        self.assertEqual(len(sent), 2)
+
+    def test_unverified_model_without_readable_controls_gets_no_selectors(self):
+        with tempfile.TemporaryDirectory() as root:
+            sysfs = make_sysfs(root, build_blob([(1, uvcdesc.XU_GUID)]).replace(
+                bytes([8, 1, 1, 4]), bytes([8, 1, 1, 0])[:4]))
+            info = uvcdesc.inspect_node("/dev/video4", sysfs)
+            _, _, declared = uvcdesc.resolve_unit_full(info, models.model_for("6333"))
+            self.assertEqual(declared, set())
+
+
+class ExperimentTest(unittest.TestCase):
+    def test_one_failing_experiment_does_not_stop_the_next(self):
+        log = probe.StepLog()
+
+        def boom():
+            raise OSError(16, "busy")
+
+        a = probe.run_experiment("A", boom, log)
+        b = probe.run_experiment("B", lambda: {"ok": True, "saved": [(1, 2)]}, log)
+        c = probe.run_experiment("C", lambda: (_ for _ in ()).throw(SelectorNotDeclared(0x11)), log)
+        self.assertFalse(a["ok"])
+        self.assertIn("busy", a["error"])
+        self.assertTrue(b["ok"])
+        self.assertIn("not declared", c["skipped"])
+        self.assertEqual([e["step"] for e in log.events].count("experiment_end"), 3)
+
+    def test_summary(self):
+        text = probe.summarize_experiments({
+            "A": {"ok": True, "pixels": (7936, 5952)}, "B": {"ok": False, "saved": []},
+            "C": {"before": bytes.fromhex("7a2000a7"), "after": bytes.fromhex("7a2001a7")}})
+        self.assertEqual(text, "A: bild 7936x5952 sparad / B: ingen stillbild kom / "
+                               "C: före 7a20 00 a7, efter 7a20 01 a7")
+        text = probe.summarize_experiments({"A": {"ok": False, "error": "x"},
+                                            "B": {"skipped": "skipped: selector not declared"},
+                                            "C": {"before": None, "after": None}})
+        self.assertIn("A: misslyckades (x)", text)
+        self.assertIn("B: hoppad över", text)
+        self.assertIn("C: ej läsbar", text)
 
 
 class CaptureOneTest(unittest.TestCase):

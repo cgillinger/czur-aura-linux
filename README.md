@@ -67,6 +67,14 @@ tillståndsregistret och de bildstorlekar skannern anger. Med `--capture` sparas
 (och `probe_laser.jpg` om skannern skickar en) samt en loggfil `czuraura-probe-*.json` med alla steg,
 tider och råa registervärden. Skicka loggfilen (och gärna bilden) tillbaka för analys.
 
+På ET26 Pro saknar enhetens extension unit vissa kommandon (sizes 0x0b, kvittens 0x0d, ready 0x1b). `probe`
+skickar aldrig ett kommando som enheten inte deklarerar i sin descriptor (bmControls) och skriver ut
+vilka som är deklarerade. Med `--capture` körs då tre experiment, vart och ett för sig: A (vanlig
+UVC-stillbild i största storleken, `probe_full.jpg`), B (leverantörens fotograferingskommando på
+preview-strömmen, sparar bilder som avviker från 1536x1152 som `probe_still_N.jpg`) och C (läser
+pedalregistret 0x11 före och efter, skriver aldrig). `--experiments` tvingar det även på Aura Pro
+(avråds: A i full storlek strömmar inte på Aura, och B lämnar en okvitterad skanning kvar i skannern).
+
 Säkerhet: bara de dokumenterade kommandona skickas (ta bild och kvittera). Inget skrivs till
 skannerns minne, kalibrering eller firmware. Serienummer skrivs aldrig ut och döljs i loggen.
 

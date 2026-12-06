@@ -114,6 +114,8 @@ def build_parser():
                                       "picture and write a log (experimental models: see README)")
     pp.add_argument("--capture", metavar="DIR",
                     help="take ONE picture and save it (and the log) in DIR")
+    pp.add_argument("--experiments", action="store_true",
+                    help="with --capture: run the plain-UVC / vendor-capture experiments on any model")
     pp.add_argument("--log-dir", metavar="DIR", help="where to write the JSON log (default: the --capture folder)")
     for name, help_ in (("scan", "capture one page + laser pair"),
                         ("pedal", "save queued scans, then save every pedal scan")):
@@ -141,7 +143,8 @@ def main(argv=None, *, opener=None, out=None, err=None, lister=list_devices):
     if args.command == "devices":
         return run_devices(out, lister)
     if args.command == "probe":
-        return run_probe(out, args.capture, args.log_dir or args.capture, lister=lister)
+        return run_probe(out, args.capture, args.log_dir or args.capture, lister=lister,
+                         experiments=True if args.experiments else None)
     try:
         # status only needs the extension unit, so it works while the camera is in use.
         with opener(args.command != "status") as dev:

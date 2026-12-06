@@ -12,7 +12,7 @@ import time
 from .errors import DeviceGone, DeviceNotFound, ScanIncomplete, StreamLost
 from .models import MODELS, USB_VENDOR, model_for
 from .stills import Ring, find_still, last_preview_span
-from .uvcdesc import inspect_node, resolve_unit
+from .uvcdesc import inspect_node, resolve_unit_full
 from .v4l2 import MjpegCapture, supports_mjpeg_capture
 from .xu import ExtensionUnit
 
@@ -134,13 +134,15 @@ class AuraPro:
 
     def __init__(self, path=None, *, stream=True, xu=None, frame_source=None,
                  ring=None, clock=time.monotonic, sleep=time.sleep, poll=0.05,
-                 exists=os.path.exists, xu_class=ExtensionUnit, sysfs="/sys/class/video4linux"):
+                 exists=os.path.exists, xu_class=ExtensionUnit, sysfs="/sys/class/video4linux", size=None):
         self.path = path
         self.xu_class = xu_class
         self._sysfs = sysfs
         self.model = None
         self.unit = None
         self.unit_source = None
+        self.declared = None
+        self._size = size
         self.stream = stream
         self.xu = xu
         self._source = frame_source
@@ -169,10 +171,13 @@ class AuraPro:
                 self._fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
                 info = inspect_node(self.path, self._sysfs)
                 self.model = model_for(info.product) if info.vendor == USB_VENDOR else None
-                self.unit, self.unit_source = resolve_unit(info, self.model)
-                self.xu = self.xu_class(self._fd, unit=self.unit)
+                self.unit, self.unit_source, declared = resolve_unit_full(info, self.model)
+                self.declared = declared
+                self.xu = self.xu_class(self._fd, unit=self.unit, declared=declared)
                 if self.stream and self._source is None:
-                    if self.model is not None:
+                    if self._size is not None:
+                        self._source = MjpegCapture(self._fd, *self._size)
+                    elif self.model is not None:
                         self._source = MjpegCapture(self._fd, *self.model.preview)
                     else:
                         self._source = MjpegCapture(self._fd)

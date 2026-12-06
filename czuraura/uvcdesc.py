@@ -35,12 +35,28 @@ class XUnit:
     interface: int
     unit_id: int
     guid: uuid.UUID
+    controls: bytes = b""   # bmControls: bit n-1 set = selector n is declared
 
 
 @dataclasses.dataclass(frozen=True)
 class Descriptors:
     units: tuple          # of XUnit, in VideoControl interfaces only
     mjpeg_frames: tuple   # of (width, height), unique, in the order listed
+
+
+def _controls(d):
+    """bmControls of an extension unit descriptor (b"" if it is cut off)."""
+    pins = d[21] if len(d) > 21 else 0
+    at = 22 + pins
+    if len(d) <= at:
+        return b""
+    size = d[at]
+    return bytes(d[at + 1:at + 1 + size])
+
+
+def declared_selectors(controls):
+    """Selector numbers declared by a bmControls bitmap (bit n-1 = selector n)."""
+    return [8 * i + b + 1 for i, byte in enumerate(controls) for b in range(8) if byte >> b & 1]
 
 
 def parse_descriptors(blob):
@@ -60,7 +76,8 @@ def parse_descriptors(blob):
         elif dtype == _CS_INTERFACE and klass == _CLASS_VIDEO and length >= 3:
             subtype = d[2]
             if sub == _SUB_CONTROL and subtype == _VC_EXTENSION_UNIT and length >= 20:
-                units.append(XUnit(iface, d[3], uuid.UUID(bytes_le=bytes(d[4:20]))))
+                units.append(XUnit(iface, d[3], uuid.UUID(bytes_le=bytes(d[4:20])),
+                                   _controls(d)))
             elif sub == _SUB_STREAMING:
                 if subtype == _VS_FORMAT_MJPEG:
                     in_mjpeg = True
@@ -74,12 +91,18 @@ def parse_descriptors(blob):
     return Descriptors(tuple(units), tuple(frames))
 
 
-def find_unit(parsed, guid=XU_GUID, interface=None):
-    """The unit id of the extension unit with `guid`, preferring `interface`; None if absent."""
+def find_xunit(parsed, guid=XU_GUID, interface=None):
+    """The XUnit with `guid`, preferring `interface`; None if absent."""
     found = [u for u in parsed.units if u.guid == guid]
     if interface is not None and any(u.interface == interface for u in found):
         found = [u for u in found if u.interface == interface]
-    return found[0].unit_id if found else None
+    return found[0] if found else None
+
+
+def find_unit(parsed, guid=XU_GUID, interface=None):
+    """The unit id of the extension unit with `guid`, preferring `interface`; None if absent."""
+    u = find_xunit(parsed, guid, interface)
+    return u.unit_id if u else None
 
 
 def _read(path):
@@ -126,14 +149,25 @@ def inspect_node(path, sysfs="/sys/class/video4linux"):
     return NodeInfo(usb_dir, vendor, product, interface, desc, os.path.basename(usb_dir))
 
 
-def resolve_unit(info, model):
-    """(unit id, source) where source is "guid" or "fallback"; raises ExtensionUnitNotFound."""
+def resolve_unit_full(info, model):
+    """(unit id, source, declared) where declared is the set of declared selectors,
+    or None when unknown (fallback: nothing is filtered). Raises ExtensionUnitNotFound."""
     if info.descriptors is not None:
-        unit = find_unit(info.descriptors, XU_GUID, info.interface)
-        if unit is not None:
-            return unit, "guid"
+        u = find_xunit(info.descriptors, XU_GUID, info.interface)
+        if u is not None:
+            if u.controls:
+                declared = set(declared_selectors(u.controls))
+            else:   # bmControls unreadable: an unverified model gets no selectors at all
+                declared = set() if model is not None and not model.verified else None
+            return u.unit_id, "guid", declared
     if model is not None and model.fallback_unit is not None:
-        return model.fallback_unit, "fallback"
+        return model.fallback_unit, "fallback", None
     raise ExtensionUnitNotFound(
         "could not find the vendor extension unit in the USB descriptors "
         "(and there is no safe default for this model)")
+
+
+def resolve_unit(info, model):
+    """(unit id, source) where source is "guid" or "fallback"; raises ExtensionUnitNotFound."""
+    unit, source, _ = resolve_unit_full(info, model)
+    return unit, source

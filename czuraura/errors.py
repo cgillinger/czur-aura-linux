@@ -61,3 +61,15 @@ class DeviceGone(StreamLost):
     def __init__(self, message=None):
         super().__init__(message or "the scanner disappeared (unplugged or switched off)",
                          reason="device_gone")
+
+
+class SelectorNotDeclared(CzurError):
+    """The extension unit does not declare this selector in its bmControls.
+
+    uvcvideo answers ENOENT for such selectors, so nothing is sent.
+    """
+
+    def __init__(self, selector=None):
+        super().__init__(f"skipped: selector 0x{selector:02x} not declared"
+                         if selector is not None else "skipped: selector not declared")
+        self.selector = selector
