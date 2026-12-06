@@ -31,7 +31,7 @@ or run from a checkout without installing:
     czuraura scan  [--out DIR] [--exposure N]
     czuraura pedal [--out DIR] [--exposure N]
 
-- `devices`: list the scanners found (node and USB bus path); does not open the camera.
+- `devices`: list the scanners found (node and USB bus path). It does not stream or take the camera, but opens each candidate node briefly to ask for its capabilities.
 - `status`: model, ready flag, pending-scan state and sizes.
 - `scan`: capture one pair, saved as `DIR/page_0001.jpg` and `DIR/laser_0001.jpg`. Numbering
   continues after the highest number already in `DIR`; existing files are never overwritten.

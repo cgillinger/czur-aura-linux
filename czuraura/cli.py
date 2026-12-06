@@ -108,7 +108,7 @@ def build_parser():
     p = argparse.ArgumentParser(prog="czuraura", description="CZUR Aura Pro scanner driver")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("status", help="show scanner state")
-    sub.add_parser("devices", help="list the scanners found (does not open the camera)")
+    sub.add_parser("devices", help="list the scanners found (opens each node briefly to query it; does not stream)")
     for name, help_ in (("scan", "capture one page + laser pair"),
                         ("pedal", "save queued scans, then save every pedal scan")):
         sp = sub.add_parser(name, help=help_)
