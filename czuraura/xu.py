@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-"""The vendor extension unit (unit 3) through UVCIOC_CTRL_QUERY.
+"""The vendor extension unit through UVCIOC_CTRL_QUERY.
+
+The unit id is found by GUID (uvcdesc.py); XU_UNIT = 3 is the Aura Pro's id and the default.
 
 Only the selectors and payloads documented in docs/protocol.md are ever sent;
 anything else raises ValueError before it reaches the device.
@@ -69,13 +71,14 @@ def _set_allowed(selector, data):
 
 
 class ExtensionUnit:
-    def __init__(self, fd, ioctl=fcntl.ioctl):
+    def __init__(self, fd, ioctl=fcntl.ioctl, unit=XU_UNIT):
         self.fd = fd
+        self.unit = unit
         self._ioctl = ioctl
 
     def _query(self, selector, query, buf):
         q = uvc_xu_control_query()
-        q.unit = XU_UNIT
+        q.unit = self.unit
         q.selector = selector
         q.query = query
         q.size = len(buf)

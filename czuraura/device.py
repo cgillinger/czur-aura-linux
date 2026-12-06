@@ -10,12 +10,13 @@ import threading
 import time
 
 from .errors import DeviceGone, DeviceNotFound, ScanIncomplete, StreamLost
+from .models import MODELS, USB_VENDOR, model_for
 from .stills import Ring, find_still, last_preview_span
+from .uvcdesc import inspect_node, resolve_unit
 from .v4l2 import MjpegCapture, supports_mjpeg_capture
 from .xu import ExtensionUnit
 
-USB_VENDOR = "04fc"
-USB_PRODUCT = "1101"
+USB_PRODUCT = "1101"  # the Aura Pro; other models are in models.MODELS
 
 # errno values of a read/ioctl on a video node whose device was unplugged.
 _GONE_ERRNOS = (errno.ENODEV, errno.ENXIO, errno.EIO, errno.EPIPE, errno.EBADF)
@@ -68,14 +69,17 @@ def _read(path):
         return None
 
 
-def list_devices(sysfs="/sys/class/video4linux", dev="/dev", supports_mjpeg=None):
-    """Every /dev/videoN node (04fc:1101) that can capture MJPEG, lowest number first.
+def list_devices(sysfs="/sys/class/video4linux", dev="/dev", supports_mjpeg=None, products=None):
+    """Every /dev/videoN node of a known model that can capture MJPEG, lowest number first.
+
+    `products` limits the USB product ids (default: every model in models.MODELS).
 
     Reads sysfs only (plus one QUERYCAP/ENUM_FMT per candidate node, which does
     not stream or take the camera). Returns [] when nothing matches or sysfs is
     missing; it never raises for "not found".
     """
     supports_mjpeg = supports_mjpeg or supports_mjpeg_capture
+    products = set(products) if products is not None else set(MODELS)
     try:
         names = os.listdir(sysfs)
     except OSError:
@@ -88,24 +92,27 @@ def list_devices(sysfs="/sys/class/video4linux", dev="/dev", supports_mjpeg=None
     found = []
     for name in sorted((n for n in names if index(n) is not None), key=index):
         usb_dev = os.path.dirname(os.path.realpath(os.path.join(sysfs, name, "device")))
-        if (_read(os.path.join(usb_dev, "idVendor")) == USB_VENDOR
-                and _read(os.path.join(usb_dev, "idProduct")) == USB_PRODUCT):
+        product = _read(os.path.join(usb_dev, "idProduct"))
+        if _read(os.path.join(usb_dev, "idVendor")) == USB_VENDOR and product in products:
             path = os.path.join(dev, name)
             if supports_mjpeg(path):
-                found.append(DeviceEntry(path, os.path.basename(usb_dev)))
+                found.append(DeviceEntry(path, os.path.basename(usb_dev), USB_VENDOR, product))
     return found
 
 
-def find_device(sysfs="/sys/class/video4linux", dev="/dev", supports_mjpeg=None):
-    """Return the first /dev/videoN node (04fc:1101) that can capture MJPEG."""
-    devices = list_devices(sysfs, dev, supports_mjpeg)
+def find_device(sysfs="/sys/class/video4linux", dev="/dev", supports_mjpeg=None, products=None):
+    """Return the first /dev/videoN node of a known model that can capture MJPEG."""
+    devices = list_devices(sysfs, dev, supports_mjpeg, products)
     if not devices:
         raise DeviceNotFound()
     return devices[0].path
 
 
 class AuraPro:
-    """A CZUR Aura Pro. Use as a context manager.
+    """A CZUR Aura Pro (or, experimentally, another model in models.MODELS). Use as a context manager.
+
+    The extension unit id is looked up by GUID in the USB descriptors (self.unit,
+    self.unit_source = "guid" or "fallback", self.model).
 
     With stream=True the MJPEG stream runs in a background thread that feeds a
     ring of recent buffers (needed for scan() and pending()). With stream=False
@@ -127,8 +134,13 @@ class AuraPro:
 
     def __init__(self, path=None, *, stream=True, xu=None, frame_source=None,
                  ring=None, clock=time.monotonic, sleep=time.sleep, poll=0.05,
-                 exists=os.path.exists):
+                 exists=os.path.exists, xu_class=ExtensionUnit, sysfs="/sys/class/video4linux"):
         self.path = path
+        self.xu_class = xu_class
+        self._sysfs = sysfs
+        self.model = None
+        self.unit = None
+        self.unit_source = None
         self.stream = stream
         self.xu = xu
         self._source = frame_source
@@ -155,9 +167,15 @@ class AuraPro:
             if self.xu is None:
                 self.path = self.path or find_device()
                 self._fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
-                self.xu = ExtensionUnit(self._fd)
+                info = inspect_node(self.path, self._sysfs)
+                self.model = model_for(info.product) if info.vendor == USB_VENDOR else None
+                self.unit, self.unit_source = resolve_unit(info, self.model)
+                self.xu = self.xu_class(self._fd, unit=self.unit)
                 if self.stream and self._source is None:
-                    self._source = MjpegCapture(self._fd)
+                    if self.model is not None:
+                        self._source = MjpegCapture(self._fd, *self.model.preview)
+                    else:
+                        self._source = MjpegCapture(self._fd)
             if self.stream and self._source is not None:
                 self._source.start()
                 self._started_at = self._clock()

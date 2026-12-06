@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-"""Command line interface: czuraura status | scan | pedal."""
+"""Command line interface: czuraura status | devices | probe | scan | pedal."""
 
 import argparse
 import os
@@ -9,6 +9,7 @@ import time
 
 from .device import AuraPro, list_devices
 from .errors import CzurError, ScanIncomplete
+from .probe import run_probe
 
 _NAME = re.compile(r"(?:page|laser)_(\d+)\.jpg")
 
@@ -109,6 +110,11 @@ def build_parser():
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("status", help="show scanner state")
     sub.add_parser("devices", help="list the scanners found (opens each node briefly to query it; does not stream)")
+    pp = sub.add_parser("probe", help="test kit: show model, unit and sizes; with --capture take one "
+                                      "picture and write a log (experimental models: see README)")
+    pp.add_argument("--capture", metavar="DIR",
+                    help="take ONE picture and save it (and the log) in DIR")
+    pp.add_argument("--log-dir", metavar="DIR", help="where to write the JSON log (default: the --capture folder)")
     for name, help_ in (("scan", "capture one page + laser pair"),
                         ("pedal", "save queued scans, then save every pedal scan")):
         sp = sub.add_parser(name, help=help_)
@@ -134,6 +140,8 @@ def main(argv=None, *, opener=None, out=None, err=None, lister=list_devices):
     args = build_parser().parse_args(argv)
     if args.command == "devices":
         return run_devices(out, lister)
+    if args.command == "probe":
+        return run_probe(out, args.capture, args.log_dir or args.capture, lister=lister)
     try:
         # status only needs the extension unit, so it works while the camera is in use.
         with opener(args.command != "status") as dev:

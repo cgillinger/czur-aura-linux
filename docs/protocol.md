@@ -35,7 +35,7 @@ Values marked *unknown* were seen but not explained.
 
 ## Vendor extension unit
 
-Unit id **3** on interface 0, GUID `{63610682-5070-49ab-b8cc-b3855e8d221d}`, 32 selectors.
+Unit id **3** on interface 0 (the unit id differs between models, the GUID does not: an ET26 Pro, `04fc:6333`, lists the same GUID as unit **1**, not verified on hardware; the driver looks the unit up by GUID), GUID `{63610682-5070-49ab-b8cc-b3855e8d221d}`, 32 selectors.
 Reached with ordinary UVC class requests (SET_CUR 0x01, GET_CUR 0x81, GET_LEN 0x85); on Linux
 through `UVCIOC_CTRL_QUERY` on the video node, no driver detach needed.
 
