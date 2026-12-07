@@ -13,7 +13,7 @@ The protocol is documented in [docs/protocol.md](docs/protocol.md), the design i
 
 Models (`czuraura/models.py`): `04fc:1101` Aura Pro (verified, "xu" family: vendor commands over the
 extension unit). `04fc:6333` CZUR laser family ET16-ET28, e.g. ET26 Pro ("stream-still" family,
-**experimental**: verified on one ET26 Pro only, see below).
+**experimental**: tried on one ET26 Pro only, through its owner's test runs; see below).
 
 ## ET26 Pro (04fc:6333): experimental, no vendor commands
 
@@ -93,8 +93,8 @@ och exponeringsreglage finns inte. Tryck på trampan medan en skärmbild tas gå
 ## Testkit för andra modeller (svenska)
 
 Drivrutinen kan också prata med CZUR ET26 Pro ("ET Max", USB `04fc:6333`) och andra i
-laserfamiljen ET16-ET28. **Det är experimentellt och otestat på riktig hårdvara** (bara Aura Pro
-är verifierad). Kommandot `probe` visar om det fungerar, utan att ändra något på skannern:
+laserfamiljen ET16-ET28. **Det är experimentellt**: provat på en enda ET26 Pro genom ägarens
+testkörningar, inga andra modeller i familjen (bara Aura Pro är verifierad). Kommandot `probe` visar om det fungerar, utan att ändra något på skannern:
 
     czuraura probe                         # visar bara läget, fotograferar inte
     czuraura probe --capture ~/czur-test   # tar EN bild och sparar den + en loggfil i mappen
